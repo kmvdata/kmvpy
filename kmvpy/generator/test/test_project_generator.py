@@ -17,6 +17,7 @@ from kmvpy.generator.cli import (
     handle_update,
 )
 from kmvpy.generator.project_generator import (
+    TEMPLATE_DIR,
     GentplFileError,
     create_project,
     export_template_from_project,
@@ -92,7 +93,7 @@ def test_create_project_generates_expected_layout(tmp_path: Path) -> None:
         frontend / ".env.production"
     ).read_text(encoding="utf-8")
     assert (frontend / "public/app-logo.svg").read_bytes() == (
-        Path(__file__).with_name("template") / "spa/public/app-logo.svg.tpl"
+        TEMPLATE_DIR / "spa/public/app-logo.svg.tpl"
     ).read_bytes()
 
 
