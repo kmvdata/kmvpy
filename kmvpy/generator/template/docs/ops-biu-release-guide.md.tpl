@@ -6,7 +6,9 @@
 
 | 命令 | 作用 |
 | --- | --- |
-| `./biu` | 只本地构建（py wheel + SPA），不上传 |
+| `./biu` | 只本地构建（py wheel + SPA），不上传；构建前自检 JWT 证书 |
+| `./biu run` | 本地同时启动 SPA 与 Python（开发调试），两端日志带 `[spa]` / `[py]` 前缀交错输出，原文另存 `logs/run/`；启动前自检 JWT 证书 |
+| `./biu run spa` / `./biu run py` | 只本地启动前端 / 后端 |
 | `./biu deploy` | 全量发布：先部署 SPA，再部署后端 |
 | `./biu deploy spa` | 只发布前端 |
 | `./biu deploy py` | 只发布后端 |
@@ -14,7 +16,16 @@
 | `./biu conda create 3.11` | 在远程创建 conda 环境 |
 | `./biu check-python` | 仅核对本地已激活的 Conda 解释器，不构建、不连远程 |
 | `./biu nginx` | 生成 Nginx 配置（见 ops-nginx-and-certificates.md） |
-| `./biu --rotate-jwt-keys` | 轮换本地开发配置的 JWT 密钥 |
+| `./biu --rotate-jwt-keys` | 轮换本地开发配置的 JWT 密钥，并只保留最新证书配置 |
+
+### JWT 证书自检
+
+`./biu`、`./biu run`、`./biu run py` 在动手前会强制自检 `__PY_PROJECT_NAME__/app/etc/develop/config.yaml` 引用的 user/admin 私钥与公钥文件：
+
+- 任一证书文件缺失（例如清空了 `secrets/`，或换了配置但没带私钥），自动按 `--rotate-jwt-keys` 的逻辑重新轮换；
+- 轮换由 `kmvpy.generator.cli rotate-jwt-keys` 完成，随后 `scripts/biu_develop_jwt_keys.py prune` 移除配置中旧证书条目，只保留 `active_kid` 的私钥与公钥配置，旧证书签发的令牌随即失效；
+- `./biu run spa` 不启动后端，会跳过该自检；
+- 远端 `deploy.sh` 的 `ROTATE_JWT_KEYS` 仍只做轮换，不做旧证书清理。
 
 ## 1. 改配置
 

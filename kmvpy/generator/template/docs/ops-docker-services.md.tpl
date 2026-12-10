@@ -22,7 +22,7 @@ docker compose up -d
 ```bash
 docker compose ps
 docker exec -it postgres pg_isready -U dbuser -d __PROJECT_NAME__
-docker exec -it redis redis-cli -a '<Redis 密码>' ping   # 返回 PONG
+docker exec -it redis redis-cli -a 'cgd3nf4fs1PnYfKDgA3gCxk47zFNT9L5' ping   # 返回 PONG
 ```
 
 ## 配置文件
@@ -43,8 +43,8 @@ config.yaml 与 Compose 的用户名、密码、数据库名必须一致，否�
 | 项 | 值 |
 | --- | --- |
 | POSTGRES_USER | `dbuser` |
-| POSTGRES_PASSWORD | 以 `docker-compose.yaml` 的 `POSTGRES_PASSWORD` 为准 |
-| Redis 密码 | 以 `docker-compose.yaml` 的 `--requirepass` 为准 |
+| POSTGRES_PASSWORD | `3PVtuInMCcYwOa9Xye7akWQr0RTfTFp3` |
+| Redis 密码 | `cgd3nf4fs1PnYfKDgA3gCxk47zFNT9L5` |
 | 端口 | PG `5432` / Redis `6379` |
 
 已知不一致：release 下 Compose 的 `POSTGRES_DB` 是 `__PROJECT_NAME__`，而 `release/config.yaml` 的数据库 URL 指向 `stock_chat_db`。**发布前必须二选一对齐**（改 Compose 的 `POSTGRES_DB`，或改 config 的 `url`）。开发环境两者均为 `__PROJECT_NAME__`，无需处理。

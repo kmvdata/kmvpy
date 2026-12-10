@@ -6,10 +6,13 @@ import uvicorn
 from kmvpy.common.kmv import kosmos
 from kmvpy.common.tool.logger import logger
 
+from __PROJECT_NAME__.common.proctitle import set_title
 from __PROJECT_NAME__.core.main import gen_asgi_app
 
 
 def main():
+    # 尽早设置进程标题：ps / top 中显示 __PROJECT_NAME__，而不是 python3.x
+    set_title()
     default_config = os.path.abspath(
         os.path.join(
             os.path.dirname(__file__), "..", "..", "..", "app", "etc", "release", "config.yaml"

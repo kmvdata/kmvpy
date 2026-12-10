@@ -25,11 +25,11 @@ auth_config:
   user:
     jwt:
       algorithm: RS256
-      active_kid: k-28f7d5abf5953d37ce1d0bf9
-      private_key_path: ./secrets/jwt-private-user-k-28f7d5abf5953d37ce1d0bf9.pem
+      active_kid: k-47bb909603a45c3d8d22370d
+      private_key_path: ./secrets/jwt-private-user-k-47bb909603a45c3d8d22370d.pem
       public_keys:
-      - kid: k-28f7d5abf5953d37ce1d0bf9
-        public_key_path: ./secrets/jwt-public-user-k-28f7d5abf5953d37ce1d0bf9.pem
+      - kid: k-47bb909603a45c3d8d22370d
+        public_key_path: ./secrets/jwt-public-user-k-47bb909603a45c3d8d22370d.pem
       issuer: kmvpy
       audience: kmvpy-user-api
       access_token_lifetime_hours: 48.0
@@ -47,11 +47,11 @@ auth_config:
   admin:
     jwt:
       algorithm: RS256
-      active_kid: k-b4d8515f6e0eb131dc692351
-      private_key_path: ./secrets/jwt-private-admin-k-b4d8515f6e0eb131dc692351.pem
+      active_kid: k-0a5e6a765613ce2acd0af339
+      private_key_path: ./secrets/jwt-private-admin-k-0a5e6a765613ce2acd0af339.pem
       public_keys:
-      - kid: k-b4d8515f6e0eb131dc692351
-        public_key_path: ./secrets/jwt-public-admin-k-b4d8515f6e0eb131dc692351.pem
+      - kid: k-0a5e6a765613ce2acd0af339
+        public_key_path: ./secrets/jwt-public-admin-k-0a5e6a765613ce2acd0af339.pem
       issuer: kmvpy
       audience: kmvpy-admin-api
       access_token_lifetime_hours: 48.0

@@ -10,7 +10,7 @@ This repository is a KMVPy-generated reference project that has been further ext
 
 - Backend framework: FastAPI
 - Python version: `>= 3.11`
-- KMVPy version shown on the homepage: `0.2.6`
+- KMVPy version shown on the homepage: `0.2.1`
 - Default JWT algorithm: `RS256`
 - Maturity: Pre-Alpha, suitable for internal foundations, pilot services, and teams ready to provide fast feedback
 - MySQL: optional dependency; PostgreSQL, SQLite, or other storage backends can be wired in as needed
@@ -95,7 +95,7 @@ The generated project includes a Python backend, SPA, editor config, and deploym
 The backend project lives in `__PY_PROJECT_NAME__/`. Its `pyproject.toml` depends on the KMVPy release published on PyPI:
 
 ```toml
-kmvpy[mysql]>=0.2.4,<0.3
+kmvpy>=0.2.1
 ```
 
 If your environment does not have this local path, install an available KMVPy package or adjust the dependency source first.
@@ -105,7 +105,7 @@ Run locally (this project uses Conda only, no venv):
 ```bash
 cd __PY_PROJECT_NAME__
 conda activate kmvpy   # or any Conda environment with the project dependencies installed
-python -m pip install -e ".[test]"
+python -m pip install -e ".[postgresql]"
 python app/run.py
 ```
 
@@ -257,8 +257,10 @@ No scheduled job is registered by default for the current business scope. To add
 - PyJWT
 - Socket.IO
 - PyYAML
+- OpenAI SDK
 - asyncpg
 - aiosqlite
+- Cassandra driver
 - Quasar / Vue 3 / TypeScript / Vite
 
 ## Development Flow
@@ -285,7 +287,7 @@ Python `>= 3.11`. Generated projects are organized around modern typing, async I
 
 ### How mature is it?
 
-The homepage currently shows version `0.2.6`, and the Development Status is Beta. It fits internal foundations, pilot services, and teams ready to provide fast feedback.
+The homepage currently shows version `0.2.1`, and the Development Status is Beta. It fits internal foundations, pilot services, and teams ready to provide fast feedback.
 
 ### Is MySQL required?
 

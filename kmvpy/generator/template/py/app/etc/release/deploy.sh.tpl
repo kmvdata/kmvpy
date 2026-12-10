@@ -19,6 +19,8 @@
 #    再使用该环境中的 python / pip；无 conda 则用系统默认 python / pip。若已设置 PYTHON 则
 #    只认该解释器。若最终仍无可用「python -m pip」，则报错退出。
 # 2. 始终使用 pip install -U --no-deps --force-reinstall <wheel> 安装当前应用，不随 wheel 安装依赖
+# 2.1 若环境缺失 wheel 声明的进程命名依赖 setproctitle（--no-deps 不会装依赖），单独补装；
+#     安装失败只告警不阻断：缺库时进程标题降级为解释器名，服务照常启动。
 # 3. 安装应用后，强制安装并校验与本工程会话兼容层匹配的 kmvpy 固定版本
 # 4. 安装成功后，若 ROTATE_JWT_KEYS=1，则在当前 Python/conda 环境中轮换 config.yaml 的 JWT 密钥对
 # 5. 若存在 __PROJECT_NAME__.pid 且进程仍存活，则 SIGTERM 停止，必要时 SIGKILL
@@ -47,7 +49,7 @@ cd "$SCRIPT_DIR"
 
 CONFIG="${SCRIPT_DIR}/config.yaml"
 PIDFILE="${SCRIPT_DIR}/__PROJECT_NAME__.pid"
-KMVPY_VERSION="0.2.6"
+KMVPY_VERSION="0.2.3"
 
 die() {
   echo "error: $*" >&2
@@ -161,8 +163,16 @@ fi
 echo "==> pip install -U --no-deps --force-reinstall $WHEEL"
 "$PYTHON" -m pip install -U --no-deps --force-reinstall "$WHEEL"
 
+# 上面的 --no-deps 不会安装 wheel 声明的运行依赖，进程命名依赖 setproctitle 单独兜底。
+if ! "$PYTHON" -c 'import setproctitle' >/dev/null 2>&1; then
+  echo "==> 安装进程命名依赖: setproctitle>=1.3.3"
+  if ! "$PYTHON" -m pip install "setproctitle>=1.3.3"; then
+    echo "warn: setproctitle 安装失败，进程标题将保持解释器名（不影响服务启动）" >&2
+  fi
+fi
+
 echo "==> 安装固定 kmvpy 版本: ${KMVPY_VERSION}"
-"$PYTHON" -m pip install --force-reinstall "kmvpy[mysql]==${KMVPY_VERSION}"
+"$PYTHON" -m pip install --force-reinstall "kmvpy==${KMVPY_VERSION}"
 INSTALLED_KMVPY_VERSION="$("$PYTHON" -c 'import kmvpy; print(kmvpy.__version__)')"
 [[ "$INSTALLED_KMVPY_VERSION" == "$KMVPY_VERSION" ]] ||
   die "kmvpy 版本校验失败：期望 ${KMVPY_VERSION}，实际 ${INSTALLED_KMVPY_VERSION}"

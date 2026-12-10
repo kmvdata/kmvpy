@@ -62,7 +62,13 @@ BIU_DEPLOY_DEFAULT="${BIU_DEPLOY_USER}@${BIU_DEPLOY_HOST_DEFAULT}:${BIU_DEPLOY_D
 # 子命令一览（与 biu -h 一致）
 # =============================================================================
 #   biu                         只在本地构建 py、spa，不上传、不远程部署
-#   biu --rotate-jwt-keys       轮换本地 develop/config.yaml 的 user/admin JWT 密钥对
+#                               构建前强制自检 develop/config.yaml 引用的 JWT 证书：缺失则自动轮换，轮换后移除旧证书配置
+#   biu run                     本地同时启动 SPA（quasar dev）与 Python（uvicorn），用于开发调试
+#                               两端日志在同一终端交错输出，分别带 [spa] / [py] 前缀，原始日志见 logs/run/
+#                               Ctrl-C 一次停止两端；VS Code 集成终端与系统终端用法一致，无需额外开窗
+#                               启动前同样强制自检 JWT 证书（biu run spa 不启动后端，会跳过该自检）
+#   biu run spa | biu run py    只启动其中一端
+#   biu --rotate-jwt-keys       轮换本地 develop/config.yaml 的 user/admin JWT 密钥对，并移除配置中的旧证书条目
 #   biu deploy                  先构建 py、spa；全部构建成功后部署 spa，再部署 py
 #                               可选 --no-deps / --update-config / --rotate-jwt-keys
 #                               不加 --update-config 时保留远端 config.yaml；加该参数时先备份旧配置，再覆盖，最后安装/重启
@@ -95,8 +101,9 @@ BIU_DEPLOY_DEFAULT="${BIU_DEPLOY_USER}@${BIU_DEPLOY_HOST_DEFAULT}:${BIU_DEPLOY_D
 # =============================================================================
 # 典型流程
 # =============================================================================
-#   ./biu                       只构建 py、spa
-#   ./biu --rotate-jwt-keys     轮换本地 develop/config.yaml JWT 密钥对
+#   ./biu                       只构建 py、spa（构建前强制自检 JWT 证书，缺失即自动轮换）
+#   ./biu run                   本地同时启动 SPA 与 Python（开发调试，不构建、不上传；启动前强制自检 JWT 证书）
+#   ./biu --rotate-jwt-keys     轮换本地 develop/config.yaml JWT 密钥对，并只保留最新证书配置
 #   ./biu deploy                构建 py、spa，随后部署 spa 与 py
 #   ./biu deploy spa            仅部署前端
 #   ./biu deploy py             仅部署后端
@@ -115,6 +122,8 @@ PY_DIST="${PY_DIR}/dist"
 PY_DEVELOP_CONFIG="${PY_DIR}/app/etc/develop/config.yaml"
 PY_RELEASE_CONFIG="${PY_DIR}/app/etc/release/config.yaml"
 PY_RELEASE_DEPLOY="${PY_DIR}/app/etc/release/deploy.sh"
+# JWT 证书自检/清理脚本：check 列出缺失证书，prune 移除旧证书配置（只保留 active_kid）
+BIU_JWT_KEYS_HELPER="${SCRIPT_DIR}/scripts/biu_develop_jwt_keys.py"
 
 usage() {
   cat <<'EOF'
@@ -123,8 +132,21 @@ biu — 本地构建并部署
 命令（与脚本头部注释一致）:
   biu
                         只构建 Python wheel 与 SPA，不上传、不远程部署，用于本地构建/语法检查
+                        构建前强制自检 app/etc/develop/config.yaml 的 JWT 证书：缺失则自动轮换，
+                        轮换后移除配置中的旧证书条目，只保留最新证书配置
+  biu run
+                        本地同时启动 SPA（quasar dev）与 Python（uvicorn），用于开发调试；不构建、不上传
+                        两端日志同时在当前终端输出，分别加 [spa] / [py] 前缀（原始日志写入 logs/run/）
+                        Ctrl-C 一次停止两端；VS Code 集成终端与系统终端用法一致，不需要额外开窗
+                        启动前强制自检 JWT 证书：缺失则自动轮换，轮换后只保留最新证书配置
+  biu run spa
+                        只启动 SPA 开发服务器（不启动后端，跳过 JWT 证书自检）
+  biu run py
+                        只启动 Python 服务（使用当前 conda 环境与 app/etc/develop/config.yaml）
+                        启动前强制自检 JWT 证书：缺失则自动轮换，轮换后只保留最新证书配置
   biu --rotate-jwt-keys
-                        轮换本地 __PY_PROJECT_NAME__/app/etc/develop/config.yaml 的 user/admin JWT 密钥对
+                        轮换本地 __PY_PROJECT_NAME__/app/etc/develop/config.yaml 的 user/admin JWT 密钥对，
+                        并移除配置中旧证书（非 active_kid 公钥）条目，只保留最新证书配置
 
   biu -h | --help
                         显示本说明
@@ -191,8 +213,16 @@ biu — 本地构建并部署
   spa 构建: Node（与 package.json engines 一致为佳）；有 bun.lock 时优先 bun，否则 pnpm / npm
   部署: ssh、scp、tar（SPA 在本地打包 tar.gz；不在远程使用 git）
 
+本地运行（biu run）:
+  需先 conda activate <环境名>；后端使用该环境的 Python 与 app/etc/develop/config.yaml（可用 BIU_RUN_PY_CONFIG 覆盖）
+  前端需 __SPA_PROJECT_NAME__/node_modules 已就绪（bun install）；有 bun.lock 时优先 bun，否则 pnpm / npm
+  两端日志同时输出，并分别留存 logs/run/spa.log、logs/run/py.log
+
 示例:
   biu
+  biu run
+  biu run py
+  biu run spa
   biu --rotate-jwt-keys
   biu deploy
   biu deploy --no-deps
@@ -374,6 +404,7 @@ run_py_build() {
 
 run_local_rotate_jwt_keys() {
   [[ -f "${PY_DEVELOP_CONFIG}" ]] || die "未找到本地开发配置: ${PY_DEVELOP_CONFIG}"
+  [[ -f "${BIU_JWT_KEYS_HELPER}" ]] || die "未找到 JWT 证书自检脚本: ${BIU_JWT_KEYS_HELPER}"
   resolve_local_conda_python
   local config_dir config_file
   config_dir="$(cd "$(dirname "${PY_DEVELOP_CONFIG}")" && pwd)"
@@ -382,8 +413,38 @@ run_local_rotate_jwt_keys() {
   (
     cd "${config_dir}"
     "$LOCAL_CONDA_PYTHON" -m kmvpy.generator.cli rotate-jwt-keys "${config_file}"
+    # 轮换后只保留最新证书配置：移除 public_keys 中非 active_kid 的旧证书条目
+    "$LOCAL_CONDA_PYTHON" "${BIU_JWT_KEYS_HELPER}" prune "${config_file}"
   )
-  log "本地 develop config.yaml JWT 密钥对已轮换"
+  log "本地 develop config.yaml JWT 密钥对已轮换，旧证书配置已移除（只保留最新证书）"
+}
+
+# 本地 develop config.yaml 的 JWT 证书强制自检：
+# 配置引用的私钥/公钥任一缺失时，按 --rotate-jwt-keys 的逻辑自动轮换，并只保留最新证书配置。
+ensure_local_dev_jwt_keys() {
+  [[ -f "${PY_DEVELOP_CONFIG}" ]] || die "未找到本地开发配置: ${PY_DEVELOP_CONFIG}"
+  [[ -f "${BIU_JWT_KEYS_HELPER}" ]] || die "未找到 JWT 证书自检脚本: ${BIU_JWT_KEYS_HELPER}"
+  resolve_local_conda_python
+  local config_dir config_file missing missing_line
+  config_dir="$(cd "$(dirname "${PY_DEVELOP_CONFIG}")" && pwd)"
+  config_file="$(basename "${PY_DEVELOP_CONFIG}")"
+  if ! missing="$(cd "${config_dir}" && "$LOCAL_CONDA_PYTHON" "${BIU_JWT_KEYS_HELPER}" check "${config_file}")"; then
+    die "无法解析本地开发配置的 JWT 证书路径: ${PY_DEVELOP_CONFIG}"
+  fi
+  if [[ -z "${missing}" ]]; then
+    log "本地 develop config.yaml JWT 证书自检通过: ${PY_DEVELOP_CONFIG}"
+    return 0
+  fi
+  log "本地 develop config.yaml 缺少 JWT 证书，自动轮换:"
+  while IFS= read -r missing_line; do
+    [[ -n "${missing_line}" ]] && log "  ${missing_line}"
+  done <<<"${missing}"
+  run_local_rotate_jwt_keys
+  if ! missing="$(cd "${config_dir}" && "$LOCAL_CONDA_PYTHON" "${BIU_JWT_KEYS_HELPER}" check "${config_file}")"; then
+    die "轮换后仍无法解析本地开发配置的 JWT 证书路径: ${PY_DEVELOP_CONFIG}"
+  fi
+  [[ -z "${missing}" ]] || die "自动轮换后仍有 JWT 证书缺失: ${missing//$'\n'/; }"
+  log "JWT 证书已轮换，配置只保留最新证书: ${PY_DEVELOP_CONFIG}"
 }
 
 # 解析 BIU_DEPLOY=user@host:/remote/path → DEPLOY_SSH、DEPLOY_PATH
@@ -1072,6 +1133,7 @@ main() {
   fi
 
   if [[ -z "${target}" ]]; then
+    ensure_local_dev_jwt_keys
     run_build_all
     exit 0
   fi
@@ -1082,6 +1144,24 @@ main() {
       die "未知参数: --rotate-jwt-keys ${action}"
     fi
     run_local_rotate_jwt_keys
+    exit 0
+  fi
+
+  if [[ "${target}" == "run" ]]; then
+    if [[ -n "${3:-}" ]]; then
+      usage
+      die "未知参数: run ${action} ${3}（用法: biu run | biu run spa | biu run py）"
+    fi
+    if [[ "${action}" == "-h" || "${action}" == "--help" ]]; then
+      usage
+      exit 0
+    fi
+    if [[ "${action}" == "spa" ]]; then
+      log "仅启动 SPA：跳过 JWT 证书自检（该自检服务于后端启动）"
+    else
+      ensure_local_dev_jwt_keys
+    fi
+    run_local_dev "${action}"
     exit 0
   fi
 
@@ -1161,6 +1241,195 @@ main() {
 
   usage
   die "未知参数: ${target} ${action}"
+}
+
+# =============================================================================
+# biu run — 本地开发：同时启动 SPA 与 Python
+# -----------------------------------------------------------------------------
+# - 两端都跑在当前终端，输出分别加 [spa] / [py] 前缀并交错显示，因此无需额外打开终端窗口，
+#   VS Code 集成终端与系统终端（Terminal / iTerm / GNOME Terminal 等）用法完全一致。
+# - 原始日志同时写入 logs/run/spa.log、logs/run/py.log，可另开终端 tail 单独查看。
+# - Ctrl-C 按进程树停止两端（bun/quasar 与 uvicorn 的子进程一并结束）。
+# - 后端固定使用当前已激活 Conda 环境的 Python，配置默认 app/etc/develop/config.yaml，
+#   可用 BIU_RUN_PY_CONFIG 覆盖；前端包管理器选择顺序与 run_spa_build 保持一致。
+# =============================================================================
+BIU_RUN_LOG_DIR="${SCRIPT_DIR}/logs/run"
+BIU_RUN_SPA_LOG="${BIU_RUN_LOG_DIR}/spa.log"
+BIU_RUN_PY_LOG="${BIU_RUN_LOG_DIR}/py.log"
+BIU_RUN_PIDS=()
+BIU_RUN_STOPPING=0
+
+# 给单路输出加前缀；stdout 已由 tee 写入日志文件
+biu_run_prefix_stream() {
+  local tag="${1:-}"
+  local line="" color="" reset=""
+  if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
+    case "${tag}" in
+      spa) color="$(tput setaf 4 2>/dev/null || true)" ;;
+      py) color="$(tput setaf 2 2>/dev/null || true)" ;;
+    esac
+    reset="$(tput sgr0 2>/dev/null || true)"
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    printf '%s[%s]%s %s\n' "${color}" "${tag}" "${reset}" "${line}"
+  done
+}
+
+biu_run_prepare_logs() {
+  mkdir -p "${BIU_RUN_LOG_DIR}"
+  : >"${BIU_RUN_SPA_LOG}"
+  : >"${BIU_RUN_PY_LOG}"
+}
+
+# 前端包管理器选择顺序与 run_spa_build 保持一致，结果写入 SPA_DEV_CMD
+resolve_spa_dev_command() {
+  SPA_DEV_CMD=()
+  if command -v bun >/dev/null 2>&1 && [[ -f "${SPA_DIR}/bun.lock" ]]; then
+    SPA_DEV_CMD=(bun run dev)
+  elif command -v pnpm >/dev/null 2>&1 && [[ -f "${SPA_DIR}/pnpm-lock.yaml" ]]; then
+    SPA_DEV_CMD=(pnpm run dev)
+  elif command -v npm >/dev/null 2>&1; then
+    SPA_DEV_CMD=(npm run dev)
+  else
+    die "未找到前端包管理器（bun / pnpm / npm）。请先安装 bun，并执行: cd __SPA_PROJECT_NAME__ && bun install"
+  fi
+}
+
+check_spa_dev_prerequisites() {
+  [[ -d "${SPA_DIR}" ]] || die "未找到 SPA 目录: ${SPA_DIR}"
+  [[ -d "${SPA_DIR}/node_modules" ]] ||
+    die "未找到 ${SPA_DIR}/node_modules。请先安装前端依赖: cd __SPA_PROJECT_NAME__ && bun install"
+}
+
+# 后端开发配置：默认 develop，可用 BIU_RUN_PY_CONFIG 覆盖
+resolve_py_dev_config() {
+  PY_DEV_CONFIG="${BIU_RUN_PY_CONFIG:-${PY_DIR}/app/etc/develop/config.yaml}"
+  [[ -f "${PY_DEV_CONFIG}" ]] || die "未找到后端配置: ${PY_DEV_CONFIG}（可用 BIU_RUN_PY_CONFIG 指定）"
+}
+
+# 缺少运行依赖只提示，不阻断启动
+warn_py_dev_prerequisites() {
+  if ! "${LOCAL_CONDA_PYTHON}" -c 'import uvicorn, fastapi, kmvpy' >/dev/null 2>&1; then
+    log '提示: 当前 Conda 环境可能缺少运行依赖；若后端启动失败请执行: cd __PY_PROJECT_NAME__ && python -m pip install -e ".[postgresql]"'
+  fi
+}
+
+# 递归停止进程树（bun -> quasar/vite、uvicorn reload 子进程等）
+biu_run_stop_tree() {
+  local pid="${1:-}"
+  local child=""
+  [[ -n "${pid}" ]] || return 0
+  if command -v pgrep >/dev/null 2>&1; then
+    for child in $(pgrep -P "${pid}" 2>/dev/null || true); do
+      biu_run_stop_tree "${child}"
+    done
+  fi
+  kill -TERM "${pid}" 2>/dev/null || true
+}
+
+biu_run_stop_all() {
+  if [[ "${BIU_RUN_STOPPING}" == "1" ]]; then
+    return 0
+  fi
+  BIU_RUN_STOPPING=1
+  local pid=""
+  log "正在停止 SPA 与 Python …"
+  for pid in "${BIU_RUN_PIDS[@]:-}"; do
+    biu_run_stop_tree "${pid}"
+  done
+  sleep 1
+  for pid in "${BIU_RUN_PIDS[@]:-}"; do
+    [[ -n "${pid}" ]] && kill -KILL "${pid}" 2>/dev/null || true
+  done
+  return 0
+}
+
+run_local_dev_spa() {
+  check_spa_dev_prerequisites
+  resolve_spa_dev_command
+  cd "${SPA_DIR}"
+  log "启动 SPA: ${SPA_DEV_CMD[*]}（目录: ${SPA_DIR}；日志直接输出到当前终端）"
+  "${SPA_DEV_CMD[@]}"
+}
+
+run_local_dev_py() {
+  resolve_local_conda_python
+  resolve_py_dev_config
+  warn_py_dev_prerequisites
+  cd "${PY_DIR}"
+  log "启动 Python: ${LOCAL_CONDA_PYTHON} app/run.py（配置: ${PY_DEV_CONFIG}）"
+  PYTHONUNBUFFERED=1 PYTHONPATH="${PY_DIR}${PYTHONPATH:+:${PYTHONPATH}}" __CONFIG_ENV_VAR__="${PY_DEV_CONFIG}" "${LOCAL_CONDA_PYTHON}" app/run.py
+}
+
+run_local_dev_both() {
+  resolve_local_conda_python
+  resolve_py_dev_config
+  check_spa_dev_prerequisites
+  resolve_spa_dev_command
+  warn_py_dev_prerequisites
+  biu_run_prepare_logs
+
+  log "同时启动 SPA 与 Python；输出前缀 [spa] / [py]，完整日志目录: ${BIU_RUN_LOG_DIR}/"
+  log "SPA 命令: ${SPA_DEV_CMD[*]}（目录: ${SPA_DIR}）"
+  log "Python 命令: ${LOCAL_CONDA_PYTHON} app/run.py（配置: ${PY_DEV_CONFIG}）"
+  log "按 Ctrl-C 同时停止两端。"
+
+  trap 'biu_run_stop_all' INT TERM
+
+  (
+    cd "${SPA_DIR}" && exec "${SPA_DEV_CMD[@]}"
+  ) > >(tee -a "${BIU_RUN_SPA_LOG}" | biu_run_prefix_stream spa) 2>&1 &
+  local spa_pid=$!
+  BIU_RUN_PIDS+=("${spa_pid}")
+
+  (
+    cd "${PY_DIR}" || exit 1
+    PYTHONUNBUFFERED=1 PYTHONPATH="${PY_DIR}${PYTHONPATH:+:${PYTHONPATH}}" __CONFIG_ENV_VAR__="${PY_DEV_CONFIG}" exec "${LOCAL_CONDA_PYTHON}" app/run.py
+  ) > >(tee -a "${BIU_RUN_PY_LOG}" | biu_run_prefix_stream py) 2>&1 &
+  local py_pid=$!
+  BIU_RUN_PIDS+=("${py_pid}")
+
+  local spa_exited=0
+  local py_exited=0
+  while :; do
+    if (( ! spa_exited )) && ! kill -0 "${spa_pid}" 2>/dev/null; then
+      spa_exited=1
+      log "SPA 已退出（完整日志: ${BIU_RUN_SPA_LOG}）；Python 仍在运行，Ctrl-C 可一并停止。"
+    fi
+    if (( ! py_exited )) && ! kill -0 "${py_pid}" 2>/dev/null; then
+      py_exited=1
+      log "Python 已退出（完整日志: ${BIU_RUN_PY_LOG}）；SPA 仍在运行，Ctrl-C 可一并停止。"
+    fi
+    if (( spa_exited && py_exited )); then
+      break
+    fi
+    sleep 1
+  done
+
+  trap - INT TERM
+  log "两端均已退出。完整日志目录: ${BIU_RUN_LOG_DIR}/"
+}
+
+run_local_dev() {
+  case "${1:-}" in
+    "")
+      run_local_dev_both
+      ;;
+    spa)
+      run_local_dev_spa
+      ;;
+    py)
+      run_local_dev_py
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage
+      die "未知参数: run ${1}（用法: biu run | biu run spa | biu run py）"
+      ;;
+  esac
 }
 
 main "$@"

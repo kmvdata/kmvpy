@@ -44,6 +44,6 @@
   "keepseek.subagentReviewEnabled": true,
   "keepseek.subagentMaxConcurrency": 4,
   "keepseek.selectedSourceId": "77f29d89-1f40-40f1-b5f7-25cc5687fc1e",
-  "kmvdata.keepseek.selectedSourceId": "9bbf74e7-9ec8-446d-9c17-d6d044cd3b11",
+  "kmvdata.keepseek.selectedSourceId": "184cf14e-f132-46d9-a7da-4250085ff63b",
   "kmvdata.keepseek.selectedModelId": "deepseek-v4.1-flash-1017"
 }

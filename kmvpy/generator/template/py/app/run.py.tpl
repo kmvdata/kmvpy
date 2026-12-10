@@ -6,6 +6,7 @@ import uvicorn
 from kmvpy.common.kmv import kosmos
 from kmvpy.common.tool.logger import logger
 
+from __PROJECT_NAME__.common.proctitle import mark_worker, set_title
 from __PROJECT_NAME__.core.main import gen_asgi_app
 
 
@@ -15,6 +16,8 @@ def create_app():
 
     约定：配置路径从环境变量 __CONFIG_ENV_VAR__ 读取。
     """
+    # workers / reload 模式下 uvicorn 在本子进程调用该工厂，标记为 worker 角色
+    mark_worker("worker")
     return gen_asgi_app(os.getenv("__CONFIG_ENV_VAR__"))
 
 
@@ -25,6 +28,8 @@ def main():
     启动服务：
         PYTHONPATH=. python app/run.py
     """
+    # 尽早设置进程标题：ps / top 中显示 __PROJECT_NAME__，而不是 python3.x
+    set_title()
     default_config = os.path.join(os.path.dirname(__file__), "etc", "develop", "config.yaml")
     if len(sys.argv) > 1:
         config_path = sys.argv[1]
