@@ -194,7 +194,7 @@ auth_config:
       access_token_lifetime_hours: 0.25
 ```
 
-轮换方式：把新私钥路径配置为 `private_key_path`，把 `active_kid` 切到新 `kid`，并在 `public_keys` 中同时保留新旧公钥。确认旧 token 过期后移除旧公钥，旧 `kid` token 会自动验签失败。
+轮换方式：把新私钥路径配置为 `private_key_path`，把 `active_kid` 切到新 `kid`，并在 `public_keys` 中只保留新公钥。旧 `kid` 的 token 会立即验签失败。
 
 也可以用 kmvpy CLI 自动完成一次 user/admin 密钥轮换：
 
@@ -202,7 +202,7 @@ auth_config:
 kmvpy rotate-jwt-keys app/etc/release/config.yaml
 ```
 
-该命令会读取当前 `private_key_path` 和 active 公钥的 `public_key_path` 所在目录，生成新的私钥/公钥 PEM 文件，生成随机 `active_kid`，把新公钥插入 `public_keys`，并备份原配置文件。旧公钥文件存在时最多额外保留 1 组用于过渡验签；旧公钥文件不存在时会从配置中移除，只采用新生成的公钥。若配置缺少 `auth_config` 或 user/admin JWT 片段，会按 RS256、默认 issuer/audience/lifetime/session/redis 规格补齐，并将密钥生成到配置文件所在目录的 `./secrets`。
+该命令会读取当前 `private_key_path` 和 active 公钥的 `public_key_path` 所在目录，生成新的私钥/公钥 PEM 文件，生成随机 `active_kid`，把 `public_keys` 重建为只含新公钥，并备份原配置文件。旧公钥条目不再追加，配置中始终只保留最新一条；旧证书文件仍留在磁盘上，需要时可手动清理。旧 `kid` 的 token 会立即验签失败。若配置缺少 `auth_config` 或 user/admin JWT 片段，会按 RS256、默认 issuer/audience/lifetime/session/redis 规格补齐，并将密钥生成到配置文件所在目录的 `./secrets`。
 
 生产挂载建议：
 

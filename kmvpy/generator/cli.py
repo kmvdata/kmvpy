@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-from kmvpy.generator.jwt_key_rotation import rotate_jwt_keys
+from kmvpy.generator.jwt_key_rotation import check_jwt_keys, rotate_jwt_keys
 from kmvpy.generator.project_generator import (
     GentplReport,
     create_project,
@@ -121,6 +122,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="需要自动轮换 JWT 密钥对的 config.yaml 路径",
     )
+    rotate_jwt_parser.add_argument(
+        "--check",
+        action="store_true",
+        help=(
+            "只检查配置引用的私钥/公钥文件是否存在，不生成也不改写任何文件；"
+            "存在缺失时退出码为 1"
+        ),
+    )
 
     return parser
 
@@ -205,7 +214,19 @@ def handle_nginx(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_check_jwt_keys(args: argparse.Namespace) -> int:
+    result = check_jwt_keys(args.config_path)
+    if result.ok:
+        print(f"JWT 证书自检通过: {result.config_path}")
+        return 0
+    for item in result.missing:
+        print(item, file=sys.stderr)
+    return 1
+
+
 def handle_rotate_jwt_keys(args: argparse.Namespace) -> int:
+    if getattr(args, "check", False):
+        return _handle_check_jwt_keys(args)
     result = rotate_jwt_keys(args.config_path)
     print(f"JWT 密钥已轮换: {result.config_path}")
     print(f"原配置已备份: {result.backup_path}")

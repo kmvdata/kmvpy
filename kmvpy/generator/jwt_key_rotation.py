@@ -59,6 +59,18 @@ class JwtKeyRotationResult:
     roles: tuple[JwtRoleRotationResult, ...]
 
 
+@dataclass(frozen=True)
+class JwtKeyCheckResult:
+    """``rotate-jwt-keys --check`` 的结果：只报告缺失项，不写任何文件。"""
+
+    config_path: Path
+    missing: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing
+
+
 def _load_yaml_config(config_path: Path) -> dict[str, Any]:
     if not config_path.is_file():
         raise FileNotFoundError(f"配置文件不存在: {config_path}")
@@ -170,33 +182,6 @@ def _public_key_path_for_rotation(
     return f"./secrets/jwt-public-{role}-bootstrap.pem"
 
 
-def _public_key_file_exists(public_key_entry: dict[str, Any], base_dir: Path) -> bool:
-    public_key_path = str(public_key_entry.get("public_key_path") or "").strip()
-    if not public_key_path:
-        return False
-    return _path_for_write(public_key_path, base_dir).is_file()
-
-
-def _select_retained_public_keys(
-    *,
-    previous_public_keys: list[dict[str, Any]],
-    previous_active_kid: str,
-    base_dir: Path,
-) -> list[dict[str, Any]]:
-    existing_entries = [
-        dict(entry)
-        for entry in previous_public_keys
-        if str(entry.get("kid") or "").strip() and _public_key_file_exists(entry, base_dir)
-    ]
-    if not existing_entries:
-        return []
-
-    for entry in existing_entries:
-        if str(entry.get("kid") or "").strip() == previous_active_kid:
-            return [entry]
-    return [existing_entries[0]]
-
-
 def _generate_kid(existing_kids: set[str]) -> str:
     for _ in range(32):
         kid = f"k-{secrets.token_hex(12)}"
@@ -266,6 +251,11 @@ def _validate_config_from_dir(data: dict[str, Any], config_dir: Path) -> None:
 
 
 def rotate_jwt_keys(config_path: str | Path) -> JwtKeyRotationResult:
+    """轮换 user/admin JWT 密钥对并写回配置文件。
+
+    生成新的私钥/公钥 PEM 文件与 ``kid``，并把 ``public_keys`` 重建为只含新公钥；
+    旧公钥条目不再追加，旧证书文件保留在磁盘上，由使用方按需清理。
+    """
     target_config_path = Path(config_path).expanduser()
     config_dir = target_config_path.resolve().parent
     data = _load_yaml_config(target_config_path)
@@ -291,12 +281,6 @@ def rotate_jwt_keys(config_path: str | Path) -> JwtKeyRotationResult:
     generated_files: list[Path] = []
     try:
         for role, jwt_config, public_keys, private_key_path, public_key_path in role_inputs:
-            previous_active_kid = str(jwt_config.get("active_kid") or "").strip()
-            retained_public_keys = _select_retained_public_keys(
-                previous_public_keys=public_keys,
-                previous_active_kid=previous_active_kid,
-                base_dir=config_dir,
-            )
             kid = _generate_kid(existing_kids)
             new_private_key_path = _path_join_preserving_style(
                 private_key_path,
@@ -317,10 +301,11 @@ def rotate_jwt_keys(config_path: str | Path) -> JwtKeyRotationResult:
 
             jwt_config["active_kid"] = kid
             jwt_config["private_key_path"] = new_private_key_path
+            # 只保留最新公钥：旧证书条目不再追加，配置列表始终干净
             jwt_config["public_keys"] = [{
                 "kid": kid,
                 "public_key_path": new_public_key_path,
-            }, *retained_public_keys]
+            }]
             role_results.append(JwtRoleRotationResult(
                 role=role,
                 kid=kid,
@@ -347,3 +332,54 @@ def rotate_jwt_keys(config_path: str | Path) -> JwtKeyRotationResult:
         backup_path=backup_path,
         roles=tuple(role_results),
     )
+
+
+def _resolve_key_path(base_dir: Path, raw: Any) -> Path | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return _path_for_write(raw.strip(), base_dir)
+
+
+def check_jwt_keys(config_path: str | Path) -> JwtKeyCheckResult:
+    """检查配置引用的 user/admin 私钥与公钥文件是否存在。
+
+    只读：不补齐默认字段、不生成证书、不改写配置。证书路径相对配置文件所在目录解析，
+    与 :func:`rotate_jwt_keys` 保持一致。missing 每项为一行可直接打印的中文说明。
+    """
+    target_config_path = Path(config_path).expanduser()
+    config_dir = target_config_path.resolve().parent
+    data = _load_yaml_config(target_config_path)
+
+    auth_config = data.get("auth_config")
+    if not isinstance(auth_config, dict):
+        auth_config = {}
+
+    missing: list[str] = []
+    for role in JWT_ROTATION_ROLES:
+        role_config = auth_config.get(role)
+        if not isinstance(role_config, dict):
+            continue
+        jwt_config = role_config.get("jwt")
+        if not isinstance(jwt_config, dict):
+            continue
+
+        private_key = _resolve_key_path(config_dir, jwt_config.get("private_key_path"))
+        if private_key is None:
+            missing.append(f"{role}: jwt.private_key_path 未配置")
+        elif not private_key.is_file():
+            missing.append(f"{role}: 私钥不存在 {private_key}")
+
+        public_keys = jwt_config.get("public_keys")
+        if not isinstance(public_keys, list):
+            continue
+        for entry in public_keys:
+            if not isinstance(entry, dict):
+                continue
+            kid = str(entry.get("kid") or "?").strip() or "?"
+            public_key = _resolve_key_path(config_dir, entry.get("public_key_path"))
+            if public_key is None:
+                missing.append(f"{role}: kid={kid} 未配置 public_key_path")
+            elif not public_key.is_file():
+                missing.append(f"{role}: 公钥不存在 kid={kid} {public_key}")
+
+    return JwtKeyCheckResult(config_path=target_config_path, missing=tuple(missing))

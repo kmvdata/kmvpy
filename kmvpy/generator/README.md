@@ -54,7 +54,7 @@ kmvpy rotate-jwt-keys demo_project_py/app/etc/release/config.yaml
 - 读取 user/admin 当前 `private_key_path` 和 active 公钥 `public_key_path` 所在目录
 - 为 user/admin 分别生成新的私钥/公钥 PEM 文件
 - 生成随机 `active_kid`/`kid`
-- 将新公钥插入 `public_keys` 列表首位；旧公钥文件存在时最多额外保留 1 组用于旧 token 过渡验签，不存在时会移除旧配置
+- 用新公钥重建 `public_keys`（只保留最新一条），旧公钥条目不再追加，配置列表始终干净；旧证书文件仍留在磁盘上，旧 `kid` 的 token 会立即验签失败
 - 备份原 `config.yaml`
 
 若配置缺少 `auth_config` 或 user/admin JWT 片段，命令会按 RS256、默认

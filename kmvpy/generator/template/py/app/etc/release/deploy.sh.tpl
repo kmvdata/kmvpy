@@ -179,7 +179,12 @@ INSTALLED_KMVPY_VERSION="$("$PYTHON" -c 'import kmvpy; print(kmvpy.__version__)'
 
 if [[ "${ROTATE_JWT_KEYS:-}" == "1" ]]; then
   echo "==> 轮换 JWT 密钥对: $CONFIG"
-  "$PYTHON" -m kmvpy.generator.cli rotate-jwt-keys "$CONFIG"
+  # 轮换统一走 kmvpy CLI：重建 public_keys，只保留最新证书配置
+  if [[ -x "$(dirname "$PYTHON")/kmvpy" ]]; then
+    "$(dirname "$PYTHON")/kmvpy" rotate-jwt-keys "$CONFIG"
+  else
+    "$PYTHON" -m kmvpy.generator.cli rotate-jwt-keys "$CONFIG"
+  fi
 fi
 
 stop_old() {

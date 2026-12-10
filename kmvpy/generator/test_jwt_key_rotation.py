@@ -9,7 +9,7 @@ import yaml
 
 from kmvpy.common.conf import BaseConfig
 from kmvpy.generator.cli import build_parser, handle_rotate_jwt_keys
-from kmvpy.generator.jwt_key_rotation import rotate_jwt_keys
+from kmvpy.generator.jwt_key_rotation import check_jwt_keys, rotate_jwt_keys
 
 from kmvpy.core.main.test.auth_test_utils import build_auth_config_dict, generate_rsa_key_pair
 
@@ -57,8 +57,8 @@ def test_rotate_jwt_keys_generates_new_key_pairs_and_updates_config(tmp_path: Pa
         assert public_keys[0]["public_key_path"].endswith(f"jwt-public-{role}-{active_kid}.pem")
         assert Path(jwt_config["private_key_path"]).is_file()
         assert Path(public_keys[0]["public_key_path"]).is_file()
-        assert public_keys[1]["kid"] == original_data["auth_config"][role]["jwt"]["active_kid"]
-        assert len(public_keys) == 2
+        assert active_kid != original_data["auth_config"][role]["jwt"]["active_kid"]
+        assert len(public_keys) == 1
 
     BaseConfig.model_validate(updated_data)
 
@@ -195,7 +195,7 @@ def test_rotate_jwt_keys_migrates_hs_algorithm_to_rs256(tmp_path: Path) -> None:
     BaseConfig.load_config(config_path)
 
 
-def test_rotate_jwt_keys_keeps_at_most_one_existing_old_public_key(tmp_path: Path) -> None:
+def test_rotate_jwt_keys_discards_existing_public_keys(tmp_path: Path) -> None:
     config_path = tmp_path / "config.yaml"
     original_data = _write_config(config_path)
     for role in ("user", "admin"):
@@ -213,10 +213,11 @@ def test_rotate_jwt_keys_keeps_at_most_one_existing_old_public_key(tmp_path: Pat
     updated_data = _load_yaml(config_path)
 
     for role in ("user", "admin"):
-        public_keys = updated_data["auth_config"][role]["jwt"]["public_keys"]
-        assert len(public_keys) == 2
-        assert public_keys[0]["kid"] == updated_data["auth_config"][role]["jwt"]["active_kid"]
-        assert public_keys[1]["kid"] == original_data["auth_config"][role]["jwt"]["active_kid"]
+        jwt_config = updated_data["auth_config"][role]["jwt"]
+        public_keys = jwt_config["public_keys"]
+        assert len(public_keys) == 1
+        assert public_keys[0]["kid"] == jwt_config["active_kid"]
+        assert public_keys[0]["kid"] != original_data["auth_config"][role]["jwt"]["active_kid"]
 
 
 def test_rotate_jwt_keys_preserves_relative_secret_path_style(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -276,3 +277,81 @@ def test_rotate_jwt_keys_cli_handler_and_parser(tmp_path: Path, capsys: pytest.C
     assert "JWT 密钥已轮换" in output
     assert "user:" in output
     assert "admin:" in output
+
+
+def test_check_jwt_keys_passes_when_all_key_files_exist(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    _write_config(config_path)
+
+    result = check_jwt_keys(config_path)
+
+    assert result.config_path == config_path
+    assert result.missing == ()
+    assert result.ok is True
+
+
+def test_check_jwt_keys_reports_missing_private_and_public_keys(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    data = _write_config(config_path)
+    for role in ("user", "admin"):
+        jwt_config = data["auth_config"][role]["jwt"]
+        jwt_config["private_key_path"] = str(tmp_path / f"missing-{role}-private.pem")
+        jwt_config["public_keys"][0]["public_key_path"] = str(
+            tmp_path / f"missing-{role}-public.pem"
+        )
+    config_path.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    result = check_jwt_keys(config_path)
+
+    assert result.ok is False
+    assert len(result.missing) == 4
+    joined = "\n".join(result.missing)
+    for role in ("user", "admin"):
+        assert f"{role}: 私钥不存在" in joined
+        assert f"{role}: 公钥不存在" in joined
+
+
+def test_check_jwt_keys_does_not_modify_config_or_generate_keys(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    data = _write_config(config_path)
+    for role in ("user", "admin"):
+        data["auth_config"][role]["jwt"]["private_key_path"] = str(
+            tmp_path / f"missing-{role}-private.pem"
+        )
+    config_path.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    original_text = config_path.read_text(encoding="utf-8")
+
+    check_jwt_keys(config_path)
+
+    assert config_path.read_text(encoding="utf-8") == original_text
+    assert not list(tmp_path.glob("config.yaml.bak-*"))
+    assert not (tmp_path / "secrets").exists()
+
+
+def test_rotate_jwt_keys_check_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config_path = tmp_path / "config.yaml"
+    data = _write_config(config_path)
+
+    parser = build_parser()
+    args = parser.parse_args(["rotate-jwt-keys", str(config_path), "--check"])
+    assert args.command == "rotate-jwt-keys"
+    assert args.check is True
+    assert handle_rotate_jwt_keys(args) == 0
+    assert "JWT 证书自检通过" in capsys.readouterr().out
+
+    data["auth_config"]["user"]["jwt"]["private_key_path"] = str(
+        tmp_path / "missing-user-private.pem"
+    )
+    config_path.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    assert handle_rotate_jwt_keys(args) == 1
+    assert "私钥不存在" in capsys.readouterr().err

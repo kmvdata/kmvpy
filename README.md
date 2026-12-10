@@ -194,7 +194,7 @@ auth_config:
       access_token_lifetime_hours: 0.25
 ```
 
-Rotation: configure the new private key path as `private_key_path`, switch `active_kid` to the new `kid`, and keep both old and new public keys in `public_keys`. After the old tokens expire, remove the old public key; tokens with the old `kid` will automatically fail verification.
+Rotation: configure the new private key path as `private_key_path`, switch `active_kid` to the new `kid`, and keep only the new public key in `public_keys`. Tokens with the old `kid` fail verification immediately.
 
 You can also complete one user/admin key rotation automatically with the kmvpy CLI:
 
@@ -202,7 +202,7 @@ You can also complete one user/admin key rotation automatically with the kmvpy C
 kmvpy rotate-jwt-keys app/etc/release/config.yaml
 ```
 
-The command reads the directory containing the current `private_key_path` and the active public key's `public_key_path`, generates new private/public PEM files and a random `active_kid`, inserts the new public key into `public_keys`, and backs up the original config file. Up to 1 extra old public-key pair is kept for transitional verification when the old public key file exists; when the old public key file is missing, it is removed from config and only the newly generated public key is used. If the config lacks `auth_config` or the user/admin JWT fragments, they are completed per RS256 and the default issuer/audience/lifetime/session/redis specs, with keys generated into `./secrets` next to the config file.
+The command reads the directory containing the current `private_key_path` and the active public key's `public_key_path`, generates new private/public PEM files and a random `active_kid`, rebuilds `public_keys` with the new public key only, and backs up the original config file. Old public-key entries are never appended, so the list always holds exactly one entry; old key files stay on disk and can be removed manually. Tokens signed with the old `kid` fail verification immediately. If the config lacks `auth_config` or the user/admin JWT fragments, they are completed per RS256 and the default issuer/audience/lifetime/session/redis specs, with keys generated into `./secrets` next to the config file.
 
 Production mount recommendations:
 

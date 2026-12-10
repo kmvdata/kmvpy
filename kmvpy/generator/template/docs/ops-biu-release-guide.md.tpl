@@ -23,9 +23,10 @@
 `./biu`、`./biu run`、`./biu run py` 在动手前会强制自检 `__PY_PROJECT_NAME__/app/etc/develop/config.yaml` 引用的 user/admin 私钥与公钥文件：
 
 - 任一证书文件缺失（例如清空了 `secrets/`，或换了配置但没带私钥），自动按 `--rotate-jwt-keys` 的逻辑重新轮换；
-- 轮换由 `kmvpy.generator.cli rotate-jwt-keys` 完成，随后 `scripts/biu_develop_jwt_keys.py prune` 移除配置中旧证书条目，只保留 `active_kid` 的私钥与公钥配置，旧证书签发的令牌随即失效；
+- 自检由 `kmvpy rotate-jwt-keys --check` 完成（只读，列出缺失的私钥/公钥文件，退出码非 0 表示有缺失）；
+- 轮换由 `kmvpy rotate-jwt-keys` 完成：生成新的私钥/公钥与 `kid`，并把 `public_keys` 重建为只含新公钥，旧 `kid` 签发的令牌随即失效；
 - `./biu run spa` 不启动后端，会跳过该自检；
-- 远端 `deploy.sh` 的 `ROTATE_JWT_KEYS` 仍只做轮换，不做旧证书清理。
+- 远端 `deploy.sh` 的 `ROTATE_JWT_KEYS` 同样调用 `kmvpy rotate-jwt-keys`，同样只保留最新证书。
 
 ## 1. 改配置
 

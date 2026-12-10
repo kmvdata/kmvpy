@@ -122,8 +122,9 @@ PY_DIST="${PY_DIR}/dist"
 PY_DEVELOP_CONFIG="${PY_DIR}/app/etc/develop/config.yaml"
 PY_RELEASE_CONFIG="${PY_DIR}/app/etc/release/config.yaml"
 PY_RELEASE_DEPLOY="${PY_DIR}/app/etc/release/deploy.sh"
-# JWT 证书自检/清理脚本：check 列出缺失证书，prune 移除旧证书配置（只保留 active_kid）
-BIU_JWT_KEYS_HELPER="${SCRIPT_DIR}/scripts/biu_develop_jwt_keys.py"
+# JWT 证书自检与轮换统一走 kmvpy CLI：
+#   kmvpy rotate-jwt-keys --check 只读自检（缺失时退出码 1）
+#   kmvpy rotate-jwt-keys         轮换密钥对，public_keys 只保留最新证书
 
 usage() {
   cat <<'EOF'
@@ -146,7 +147,7 @@ biu — 本地构建并部署
                         启动前强制自检 JWT 证书：缺失则自动轮换，轮换后只保留最新证书配置
   biu --rotate-jwt-keys
                         轮换本地 __PY_PROJECT_NAME__/app/etc/develop/config.yaml 的 user/admin JWT 密钥对，
-                        并移除配置中旧证书（非 active_kid 公钥）条目，只保留最新证书配置
+                        轮换后配置只保留最新证书（不再追加旧公钥条目）
 
   biu -h | --help
                         显示本说明
@@ -261,15 +262,15 @@ biu_render_release_deploy_sh() {
     BEGIN { pending = 0; inserted = 0 }
     {
       print
-      if (index($0, "\"$PYTHON\" -m pip install -U --force-reinstall \"$WHEEL\"") > 0) {
+      if (index($0, "\"\044PYTHON\" -m pip install -U --force-reinstall \"\044WHEEL\"") > 0) {
         pending = 1
         next
       }
       if (pending && $0 == "fi") {
         print ""
-        print "if [[ \"${ROTATE_JWT_KEYS:-}\" == \"1\" ]]; then"
-        print "  echo \"==> 轮换 JWT 密钥对: $CONFIG\""
-        print "  \"$PYTHON\" -m kmvpy.generator.cli rotate-jwt-keys \"$CONFIG\""
+        print "if [[ \"\044{ROTATE_JWT_KEYS:-}\" == \"1\" ]]; then"
+        print "  echo \"==> 轮换 JWT 密钥对: \044CONFIG\""
+        print "  kmvpy rotate-jwt-keys \"\044CONFIG\""
         print "fi"
         inserted = 1
         pending = 0
@@ -402,48 +403,60 @@ run_py_build() {
   log "Python 构建完成，产物位于 ${py_dir}/dist/"
 }
 
+# 优先使用 Conda 环境内的 kmvpy 命令（与 README 中的 `kmvpy rotate-jwt-keys` 一致），
+# 其次回退到 PATH 中的 kmvpy；都没有时提示安装方式。
+resolve_local_kmvpy_cli() {
+  local bin_dir candidate
+  bin_dir="$(dirname "${LOCAL_CONDA_PYTHON}")"
+  for candidate in "${bin_dir}/kmvpy" "${bin_dir}/kmvpy.exe"; do
+    if [[ -x "${candidate}" ]]; then
+      LOCAL_KMVPY_CLI="${candidate}"
+      return 0
+    fi
+  done
+  if command -v kmvpy >/dev/null 2>&1; then
+    LOCAL_KMVPY_CLI="$(command -v kmvpy)"
+    return 0
+  fi
+  die "当前 Conda 环境中找不到 kmvpy 命令。请执行: ${LOCAL_CONDA_PYTHON} -m pip install -U kmvpy"
+}
+
 run_local_rotate_jwt_keys() {
   [[ -f "${PY_DEVELOP_CONFIG}" ]] || die "未找到本地开发配置: ${PY_DEVELOP_CONFIG}"
-  [[ -f "${BIU_JWT_KEYS_HELPER}" ]] || die "未找到 JWT 证书自检脚本: ${BIU_JWT_KEYS_HELPER}"
   resolve_local_conda_python
+  resolve_local_kmvpy_cli
   local config_dir config_file
   config_dir="$(cd "$(dirname "${PY_DEVELOP_CONFIG}")" && pwd)"
   config_file="$(basename "${PY_DEVELOP_CONFIG}")"
   log "轮换本地 develop config.yaml JWT 密钥对: ${PY_DEVELOP_CONFIG}"
   (
     cd "${config_dir}"
-    "$LOCAL_CONDA_PYTHON" -m kmvpy.generator.cli rotate-jwt-keys "${config_file}"
-    # 轮换后只保留最新证书配置：移除 public_keys 中非 active_kid 的旧证书条目
-    "$LOCAL_CONDA_PYTHON" "${BIU_JWT_KEYS_HELPER}" prune "${config_file}"
+    # kmvpy rotate-jwt-keys 会重建 public_keys，配置中只保留最新证书
+    "${LOCAL_KMVPY_CLI}" rotate-jwt-keys "${config_file}"
   )
-  log "本地 develop config.yaml JWT 密钥对已轮换，旧证书配置已移除（只保留最新证书）"
+  log "本地 develop config.yaml JWT 密钥对已轮换，配置只保留最新证书"
 }
 
 # 本地 develop config.yaml 的 JWT 证书强制自检：
 # 配置引用的私钥/公钥任一缺失时，按 --rotate-jwt-keys 的逻辑自动轮换，并只保留最新证书配置。
+# 自检与轮换都由 kmvpy CLI 完成，工程内不保留独立的密钥检查脚本。
 ensure_local_dev_jwt_keys() {
   [[ -f "${PY_DEVELOP_CONFIG}" ]] || die "未找到本地开发配置: ${PY_DEVELOP_CONFIG}"
-  [[ -f "${BIU_JWT_KEYS_HELPER}" ]] || die "未找到 JWT 证书自检脚本: ${BIU_JWT_KEYS_HELPER}"
   resolve_local_conda_python
-  local config_dir config_file missing missing_line
+  resolve_local_kmvpy_cli
+  local config_dir config_file
   config_dir="$(cd "$(dirname "${PY_DEVELOP_CONFIG}")" && pwd)"
   config_file="$(basename "${PY_DEVELOP_CONFIG}")"
-  if ! missing="$(cd "${config_dir}" && "$LOCAL_CONDA_PYTHON" "${BIU_JWT_KEYS_HELPER}" check "${config_file}")"; then
-    die "无法解析本地开发配置的 JWT 证书路径: ${PY_DEVELOP_CONFIG}"
-  fi
-  if [[ -z "${missing}" ]]; then
+  # --check 只读：退出码 0 表示证书齐全，1 表示有缺失（缺失明细输出到 stderr）
+  if ( cd "${config_dir}" && "${LOCAL_KMVPY_CLI}" rotate-jwt-keys --check "${config_file}" ); then
     log "本地 develop config.yaml JWT 证书自检通过: ${PY_DEVELOP_CONFIG}"
     return 0
   fi
   log "本地 develop config.yaml 缺少 JWT 证书，自动轮换:"
-  while IFS= read -r missing_line; do
-    [[ -n "${missing_line}" ]] && log "  ${missing_line}"
-  done <<<"${missing}"
   run_local_rotate_jwt_keys
-  if ! missing="$(cd "${config_dir}" && "$LOCAL_CONDA_PYTHON" "${BIU_JWT_KEYS_HELPER}" check "${config_file}")"; then
-    die "轮换后仍无法解析本地开发配置的 JWT 证书路径: ${PY_DEVELOP_CONFIG}"
+  if ! ( cd "${config_dir}" && "${LOCAL_KMVPY_CLI}" rotate-jwt-keys --check "${config_file}" ); then
+    die "自动轮换后 JWT 证书自检仍失败: ${PY_DEVELOP_CONFIG}"
   fi
-  [[ -z "${missing}" ]] || die "自动轮换后仍有 JWT 证书缺失: ${missing//$'\n'/; }"
   log "JWT 证书已轮换，配置只保留最新证书: ${PY_DEVELOP_CONFIG}"
 }
 
